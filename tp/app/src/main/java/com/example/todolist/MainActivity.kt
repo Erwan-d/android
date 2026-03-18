@@ -4,15 +4,19 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import com.example.todolist.data.AppDatabase
@@ -24,19 +28,16 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // 1. Initialisation de la base de données
-        val db = Room.databaseBuilder(
-            applicationContext,
-            AppDatabase::class.java, "tasks-db"
-        ).build()
+        // Initialisation de la DB avec migration automatique si le schéma change
+        val db = Room.databaseBuilder(applicationContext, AppDatabase::class.java, "tasks-db")
+            .fallbackToDestructiveMigration()
+            .build()
         val taskDao = db.taskDao()
 
         enableEdgeToEdge()
         setContent {
             ToDoListTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    // 2. Appel de notre écran principal
                     TodoScreen(taskDao, Modifier.padding(innerPadding))
                 }
             }
@@ -44,68 +45,117 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TodoScreen(taskDao: TaskDao, modifier: Modifier = Modifier) {
     val tasks by taskDao.getAllTasks().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
 
+    // États du formulaire et recherche
     var title by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
+    var dueDate by remember { mutableStateOf("") }
+    var searchQuery by remember { mutableStateOf("") }
 
-    // --- NOUVEAU : État pour le filtre ---
-    var filterState by remember { mutableStateOf("Toutes") }
-    val options = listOf("Toutes", "En cours", "Terminées")
+    // État du tri : "Titre", "Date", "Statut"
+    var sortOrder by remember { mutableStateOf("Date") }
 
-    // --- NOUVEAU : Logique de filtrage ---
-    val filteredTasks = when (filterState) {
-        "En cours" -> tasks.filter { !it.isCompleted }
-        "Terminées" -> tasks.filter { it.isCompleted }
-        else -> tasks
-    }
+    // État pour la modification
+    var editingTask by remember { mutableStateOf<Task?>(null) }
+
+    // --- LOGIQUE DE FILTRAGE ET TRI ---
+    val displayTasks = tasks
+        .filter { it.title.contains(searchQuery, ignoreCase = true) }
+        .let { list ->
+            when (sortOrder) {
+                "Titre" -> list.sortedBy { it.title.lowercase() }
+                "Date" -> list.sortedBy { it.dueDate }
+                "Statut" -> list.sortedBy { it.isCompleted } // En cours d'abord
+                else -> list.sortedByDescending { it.id }
+            }
+        }
 
     Column(modifier = modifier.padding(16.dp)) {
-        Text("Ma To-Do List", style = MaterialTheme.typography.headlineMedium)
+        Text(
+            text = if (editingTask == null) "🚀 Nouvelle tâche" else "📝 Modifier la tâche",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
 
-        // Formulaire
-        TextField(value = title, onValueChange = { title = it }, label = { Text("Titre") }, modifier = Modifier.fillMaxWidth())
+        // Formulaire compact
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it },
+            label = { Text("Titre") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
         Spacer(Modifier.height(4.dp))
-        TextField(value = description, onValueChange = { description = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(
+            value = dueDate,
+            onValueChange = { dueDate = it },
+            label = { Text("Échéance (ex: 2026/03/25)") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
 
         Button(
             onClick = {
                 if (title.isNotBlank()) {
                     scope.launch {
-                        taskDao.insertTask(Task(title = title, description = description))
-                        title = ""; description = ""
+                        if (editingTask == null) {
+                            taskDao.insertTask(Task(title = title, description = "", dueDate = dueDate))
+                        } else {
+                            taskDao.updateTask(editingTask!!.copy(title = title, dueDate = dueDate))
+                            editingTask = null
+                        }
+                        title = ""; dueDate = ""
                     }
                 }
             },
-            modifier = Modifier.align(Alignment.End).padding(vertical = 8.dp)
-        ) { Text("Ajouter") }
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+        ) {
+            Text(if (editingTask == null) "Ajouter" else "Sauvegarder")
+        }
 
-        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-        // --- SECTION FILTRES ---
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            options.forEach { text ->
+        // --- RECHERCHE ET TRIS ---
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Rechercher...") },
+            modifier = Modifier.fillMaxWidth(),
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            shape = MaterialTheme.shapes.medium,
+            singleLine = true
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Tri:", style = MaterialTheme.typography.bodyMedium)
+            listOf("Date", "Titre", "Statut").forEach { option ->
                 FilterChip(
-                    selected = (filterState == text),
-                    onClick = { filterState = text },
-                    label = { Text(text) }
+                    selected = (sortOrder == option),
+                    onClick = { sortOrder = option },
+                    label = { Text(option) }
                 )
             }
         }
 
-        // --- LISTE FILTRÉE ---
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(filteredTasks) { task ->
+        // --- LISTE ---
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            items(displayTasks, key = { it.id }) { task ->
                 TaskItem(
                     task = task,
-                    onToggle = { isChecked ->
-                        scope.launch { taskDao.updateTask(task.copy(isCompleted = isChecked)) }
-                    },
-                    onDelete = {
-                        scope.launch { taskDao.deleteTask(task) }
+                    onToggle = { isChecked -> scope.launch { taskDao.updateTask(task.copy(isCompleted = isChecked)) } },
+                    onDelete = { scope.launch { taskDao.deleteTask(task) } },
+                    onEdit = {
+                        editingTask = task
+                        title = task.title
+                        dueDate = task.dueDate
                     }
                 )
             }
@@ -114,21 +164,38 @@ fun TodoScreen(taskDao: TaskDao, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun TaskItem(task: Task, onToggle: (Boolean) -> Unit, onDelete: () -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+fun TaskItem(task: Task, onToggle: (Boolean) -> Unit, onDelete: () -> Unit, onEdit: () -> Unit) {
+    // Code couleur : Bleu si en cours, Vert si terminé
+    val cardColor = if (task.isCompleted) Color(0xFFE8F5E9) else Color(0xFFE3F2FD)
+    val borderColor = if (task.isCompleted) Color(0xFF4CAF50) else Color(0xFF2196F3)
+
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        colors = CardDefaults.cardColors(containerColor = cardColor),
+        border = BorderStroke(1.dp, borderColor)
+    ) {
         Row(
             modifier = Modifier.padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Checkbox(checked = task.isCompleted, onCheckedChange = onToggle)
-            Column(modifier = Modifier.weight(1f).padding(start = 8.dp)) {
-                Text(text = task.title, style = MaterialTheme.typography.titleMedium)
-                if (task.description.isNotBlank()) {
-                    Text(text = task.description, style = MaterialTheme.typography.bodySmall)
+
+            Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                Text(
+                    text = task.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (task.isCompleted) Color.Gray else Color.Unspecified
+                )
+                if (task.dueDate.isNotBlank()) {
+                    Text(text = "📅 ${task.dueDate}", style = MaterialTheme.typography.bodySmall)
                 }
             }
+
+            IconButton(onClick = onEdit) {
+                Icon(Icons.Default.Edit, contentDescription = "Éditer", tint = Color.DarkGray)
+            }
             IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, contentDescription = "Supprimer", tint = MaterialTheme.colorScheme.error)
+                Icon(Icons.Default.Delete, contentDescription = "Supprimer", tint = Color(0xFFD32F2F))
             }
         }
     }
