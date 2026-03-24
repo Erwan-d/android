@@ -28,7 +28,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Initialisation de la DB avec migration automatique si le schéma change
+
         val db = Room.databaseBuilder(applicationContext, AppDatabase::class.java, "tasks-db")
             .fallbackToDestructiveMigration()
             .build()
@@ -51,28 +51,51 @@ fun TodoScreen(taskDao: TaskDao, modifier: Modifier = Modifier) {
     val tasks by taskDao.getAllTasks().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
 
-    // États du formulaire et recherche
+    // États du formulaire
     var title by remember { mutableStateOf("") }
     var dueDate by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
-
-    // État du tri : "Titre", "Date", "Statut"
     var sortOrder by remember { mutableStateOf("Date") }
-
-    // État pour la modification
     var editingTask by remember { mutableStateOf<Task?>(null) }
 
-    // --- LOGIQUE DE FILTRAGE ET TRI ---
+
+    var showDatePicker by remember { mutableStateOf(false) }
+    val datePickerState = rememberDatePickerState()
+
+    // filtrage et tri
     val displayTasks = tasks
         .filter { it.title.contains(searchQuery, ignoreCase = true) }
         .let { list ->
             when (sortOrder) {
                 "Titre" -> list.sortedBy { it.title.lowercase() }
                 "Date" -> list.sortedBy { it.dueDate }
-                "Statut" -> list.sortedBy { it.isCompleted } // En cours d'abord
+                "Statut" -> list.sortedBy { it.isCompleted }
                 else -> list.sortedByDescending { it.id }
             }
         }
+
+    // calendrier
+    if (showDatePicker) {
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    val selectedDate = datePickerState.selectedDateMillis
+                    if (selectedDate != null) {
+                        // On formate en AAAA/MM/JJ pour un tri parfait
+                        val sdf = java.text.SimpleDateFormat("yyyy/MM/dd", java.util.Locale.getDefault())
+                        dueDate = sdf.format(java.util.Date(selectedDate))
+                    }
+                    showDatePicker = false
+                }) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("Annuler") }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
 
     Column(modifier = modifier.padding(16.dp)) {
         Text(
@@ -81,7 +104,9 @@ fun TodoScreen(taskDao: TaskDao, modifier: Modifier = Modifier) {
             color = MaterialTheme.colorScheme.primary
         )
 
-        // Formulaire compact
+        Spacer(Modifier.height(8.dp))
+
+        // Champ Titre
         OutlinedTextField(
             value = title,
             onValueChange = { title = it },
@@ -89,13 +114,26 @@ fun TodoScreen(taskDao: TaskDao, modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
-        Spacer(Modifier.height(4.dp))
+
+        Spacer(Modifier.height(8.dp))
+
+        // --- CHAMP DATE
         OutlinedTextField(
             value = dueDate,
-            onValueChange = { dueDate = it },
-            label = { Text("Échéance (ex: 2026/03/25)") },
+            onValueChange = { },
+            label = { Text("Date d'échéance") },
             modifier = Modifier.fillMaxWidth(),
-            singleLine = true
+            readOnly = true, // L'utilisateur ne peut pas taper au clavier
+            placeholder = { Text("Cliquer sur l'icône ->") },
+            trailingIcon = {
+                // Utilisation de EditCalendar (Solution 1)
+                IconButton(onClick = { showDatePicker = true }) {
+                    Icon(
+                        imageVector = Icons.Default.EditCalendar,
+                        contentDescription = "Ouvrir le calendrier"
+                    )
+                }
+            }
         )
 
         Button(
@@ -114,12 +152,12 @@ fun TodoScreen(taskDao: TaskDao, modifier: Modifier = Modifier) {
             },
             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
         ) {
-            Text(if (editingTask == null) "Ajouter" else "Sauvegarder")
+            Text(if (editingTask == null) "Ajouter la tâche" else "Sauvegarder les modifs")
         }
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-        // --- RECHERCHE ET TRIS ---
+        // Barre de recherche
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
@@ -130,6 +168,7 @@ fun TodoScreen(taskDao: TaskDao, modifier: Modifier = Modifier) {
             singleLine = true
         )
 
+        // Boutons de tri
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -145,13 +184,16 @@ fun TodoScreen(taskDao: TaskDao, modifier: Modifier = Modifier) {
             }
         }
 
-        // --- LISTE ---
         LazyColumn(modifier = Modifier.weight(1f)) {
             items(displayTasks, key = { it.id }) { task ->
                 TaskItem(
                     task = task,
-                    onToggle = { isChecked -> scope.launch { taskDao.updateTask(task.copy(isCompleted = isChecked)) } },
-                    onDelete = { scope.launch { taskDao.deleteTask(task) } },
+                    onToggle = { isChecked ->
+                        scope.launch { taskDao.updateTask(task.copy(isCompleted = isChecked)) }
+                    },
+                    onDelete = {
+                        scope.launch { taskDao.deleteTask(task) }
+                    },
                     onEdit = {
                         editingTask = task
                         title = task.title
@@ -165,7 +207,7 @@ fun TodoScreen(taskDao: TaskDao, modifier: Modifier = Modifier) {
 
 @Composable
 fun TaskItem(task: Task, onToggle: (Boolean) -> Unit, onDelete: () -> Unit, onEdit: () -> Unit) {
-    // Code couleur : Bleu si en cours, Vert si terminé
+
     val cardColor = if (task.isCompleted) Color(0xFFE8F5E9) else Color(0xFFE3F2FD)
     val borderColor = if (task.isCompleted) Color(0xFF4CAF50) else Color(0xFF2196F3)
 

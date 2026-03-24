@@ -1,4 +1,4 @@
-package com.example.todolist.data // Vérifie que c'est bien ton package
+package com.example.todolist.data
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
